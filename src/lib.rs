@@ -2,7 +2,7 @@ pub mod assets;
 pub mod physics;
 pub mod renderer;
 
-use assets::{load_car_glb, read_asset, RgbaMap, TerrainData, TrackJson};
+use assets::{load_car_glb, RgbaMap, TerrainData, TrackJson};
 use physics::{CarPhysics, DriveInput, Weather};
 use renderer::Renderer;
 use std::collections::HashMap;
@@ -28,14 +28,14 @@ struct GameApp {
 }
 
 impl GameApp {
-    fn new() -> Result<Self, String> {
-        let track_bytes = read_asset("track.json")?;
+    fn new(read_fn: impl Fn(&str) -> Result<Vec<u8>, String>) -> Result<Self, String> {
+        let track_bytes = read_fn("track.json")?;
         let track: TrackJson = serde_json::from_slice(&track_bytes).map_err(|e| e.to_string())?;
-        let height_bytes = read_asset("height.bin")?;
-        let splat = RgbaMap::from_webp(&read_asset("splat.webp")?)?;
-        let aux = RgbaMap::from_webp(&read_asset("aux.webp")?)?;
+        let height_bytes = read_fn("height.bin")?;
+        let splat = RgbaMap::from_webp(&read_fn("splat.webp")?)?;
+        let aux = RgbaMap::from_webp(&read_fn("aux.webp")?)?;
         let terrain = TerrainData::decode(&height_bytes, track, splat, aux);
-        let car_models = load_car_glb(&read_asset("rally.glb")?)?;
+        let car_models = load_car_glb(&read_fn("rally.glb")?)?;
         let car = CarPhysics::new(&terrain);
 
         Ok(Self {
@@ -209,8 +209,9 @@ impl ApplicationHandler for GameApp {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn run_event_loop(event_loop: EventLoop<()>) {
-    let mut app = GameApp::new().expect("failed to load Burnout 2 assets");
+    let mut app = GameApp::new(assets::read_asset_fs).expect("failed to load Burnout 2 assets");
     let _ = event_loop.run_app(&mut app);
 }
 
@@ -221,10 +222,18 @@ pub extern "C" fn android_main(app: winit::platform::android::activity::AndroidA
     android_logger::init_once(
         android_logger::Config::default().with_max_level(log::LevelFilter::Info),
     );
-    assets::set_asset_manager(app.asset_manager());
+    let am = app.asset_manager();
+    let mut game = GameApp::new(|name| {
+        let cname = std::ffi::CString::new(name).map_err(|e| e.to_string())?;
+        let mut asset = am
+            .open(&cname)
+            .ok_or_else(|| format!("missing android asset: {name}"))?;
+        asset.buffer().map(|b| b.to_vec()).map_err(|e| e.to_string())
+    })
+    .expect("failed to load Burnout 2 assets");
     let event_loop = EventLoop::builder()
         .with_android_app(app)
         .build()
         .expect("android event loop");
-    run_event_loop(event_loop);
+    let _ = event_loop.run_app(&mut game);
 }

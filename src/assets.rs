@@ -346,40 +346,17 @@ fn is_child_of_wheel_fr(doc: &gltf::Document, target: usize) -> bool {
     false
 }
 
-#[cfg(target_os = "android")]
-static ASSET_MANAGER: std::sync::OnceLock<winit::platform::android::activity::ndk::AssetManager> =
-    std::sync::OnceLock::new();
-
-#[cfg(target_os = "android")]
-pub fn set_asset_manager(am: winit::platform::android::activity::ndk::AssetManager) {
-    let _ = ASSET_MANAGER.set(am);
-}
-
-pub fn read_asset(name: &str) -> Result<Vec<u8>, String> {
-    #[cfg(target_os = "android")]
-    {
-        use std::ffi::CString;
-        let am = ASSET_MANAGER
-            .get()
-            .ok_or_else(|| "android asset manager not initialized".to_string())?;
-        let cname = CString::new(name).map_err(|e| e.to_string())?;
-        let mut asset = am
-            .open(&cname)
-            .ok_or_else(|| format!("missing android asset: {name}"))?;
-        asset.buffer().map(|b| b.to_vec()).map_err(|e| e.to_string())
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        let candidates = [
-            format!("android/app/src/main/assets/{name}"),
-            format!("assets/{name}"),
-            format!("../Burnout2-web/assets/{name}"),
-        ];
-        for path in &candidates {
-            if let Ok(bytes) = std::fs::read(path) {
-                return Ok(bytes);
-            }
+#[cfg(not(target_os = "android"))]
+pub fn read_asset_fs(name: &str) -> Result<Vec<u8>, String> {
+    let candidates = [
+        format!("android/app/src/main/assets/{name}"),
+        format!("assets/{name}"),
+        format!("../Burnout2-web/assets/{name}"),
+    ];
+    for path in &candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            return Ok(bytes);
         }
-        Err(format!("missing asset {name} in {:?}", candidates))
     }
+    Err(format!("missing asset {name} in {:?}", candidates))
 }
