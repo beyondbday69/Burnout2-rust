@@ -1,4 +1,4 @@
-use glam::{Mat4, Vec2, Vec3};
+use glam::{Mat4, Vec3};
 use serde::Deserialize;
 use std::collections::HashMap;
 
@@ -346,16 +346,22 @@ fn is_child_of_wheel_fr(doc: &gltf::Document, target: usize) -> bool {
     false
 }
 
+#[cfg(target_os = "android")]
+static ASSET_MANAGER: std::sync::OnceLock<winit::platform::android::activity::ndk::AssetManager> =
+    std::sync::OnceLock::new();
+
+#[cfg(target_os = "android")]
+pub fn set_asset_manager(am: winit::platform::android::activity::ndk::AssetManager) {
+    let _ = ASSET_MANAGER.set(am);
+}
+
 pub fn read_asset(name: &str) -> Result<Vec<u8>, String> {
     #[cfg(target_os = "android")]
     {
         use std::ffi::CString;
-        let ctx = ndk_context::android_context();
-        let am = unsafe {
-            let ptr = std::ptr::NonNull::new(ctx.asset_manager().cast())
-                .ok_or_else(|| "null asset manager".to_string())?;
-            ndk::asset::AssetManager::from_ptr(ptr)
-        };
+        let am = ASSET_MANAGER
+            .get()
+            .ok_or_else(|| "android asset manager not initialized".to_string())?;
         let cname = CString::new(name).map_err(|e| e.to_string())?;
         let mut asset = am
             .open(&cname)

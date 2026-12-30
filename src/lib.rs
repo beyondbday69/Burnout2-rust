@@ -221,6 +221,7 @@ pub extern "C" fn android_main(app: winit::platform::android::activity::AndroidA
     android_logger::init_once(
         android_logger::Config::default().with_max_level(log::LevelFilter::Info),
     );
+    assets::set_asset_manager(app.asset_manager());
     let event_loop = EventLoop::builder()
         .with_android_app(app)
         .build()
