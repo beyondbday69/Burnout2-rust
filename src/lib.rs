@@ -17,9 +17,9 @@ use winit::window::{Window, WindowId};
 struct GameApp {
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
-    terrain: TerrainData,
-    car_models: assets::CarModels,
-    car: CarPhysics,
+    terrain: Option<TerrainData>,
+    car_models: Option<assets::CarModels>,
+    car: Option<CarPhysics>,
     weather: Weather,
     cockpit: bool,
     keys: HashMap<KeyCode, bool>,
@@ -28,7 +28,7 @@ struct GameApp {
 }
 
 impl GameApp {
-    fn new(read_fn: impl Fn(&str) -> Result<Vec<u8>, String>) -> Result<Self, String> {
+    fn load_with(read_fn: impl Fn(&str) -> Result<Vec<u8>, String>) -> Result<(TerrainData, assets::CarModels, CarPhysics), String> {
         let track_bytes = read_fn("track.json")?;
         let track: TrackJson = serde_json::from_slice(&track_bytes).map_err(|e| e.to_string())?;
         let height_bytes = read_fn("height.bin")?;
@@ -37,19 +37,39 @@ impl GameApp {
         let terrain = TerrainData::decode(&height_bytes, track, splat, aux);
         let car_models = load_car_glb(&read_fn("rally.glb")?)?;
         let car = CarPhysics::new(&terrain);
+        Ok((terrain, car_models, car))
+    }
 
-        Ok(Self {
-            window: None,
-            renderer: None,
-            terrain,
-            car_models,
-            car,
-            weather: Weather::GoldenHour,
-            cockpit: false,
-            keys: HashMap::new(),
-            touches: HashMap::new(),
-            last_frame: Instant::now(),
-        })
+    fn new(read_fn: impl Fn(&str) -> Result<Vec<u8>, String>) -> Self {
+        match Self::load_with(read_fn) {
+            Ok((terrain, car_models, car)) => Self {
+                window: None,
+                renderer: None,
+                terrain: Some(terrain),
+                car_models: Some(car_models),
+                car: Some(car),
+                weather: Weather::GoldenHour,
+                cockpit: false,
+                keys: HashMap::new(),
+                touches: HashMap::new(),
+                last_frame: Instant::now(),
+            },
+            Err(e) => {
+                log::error!("Asset load failed: {e}");
+                Self {
+                    window: None,
+                    renderer: None,
+                    terrain: None,
+                    car_models: None,
+                    car: None,
+                    weather: Weather::GoldenHour,
+                    cockpit: false,
+                    keys: HashMap::new(),
+                    touches: HashMap::new(),
+                    last_frame: Instant::now(),
+                }
+            }
+        }
     }
 
     fn gather_input(&self) -> DriveInput {
@@ -116,13 +136,22 @@ impl ApplicationHandler for GameApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_none() {
             let attrs = Window::default_attributes().with_title("Burnout 2 Rust");
-            let win = Arc::new(event_loop.create_window(attrs).expect("create_window"));
-            match Renderer::new(win.clone(), &self.terrain, &self.car_models) {
-                Ok(r) => self.renderer = Some(r),
-                Err(e) => log::error!("Renderer init failed: {e}"),
+            if let Ok(win) = event_loop.create_window(attrs) {
+                let win = Arc::new(win);
+                if let (Some(terrain), Some(car_models)) = (&self.terrain, &self.car_models) {
+                    match Renderer::new(win.clone(), terrain, car_models) {
+                        Ok(r) => self.renderer = Some(r),
+                        Err(e) => log::error!("Renderer init failed: {e}"),
+                    }
+                }
+                self.window = Some(win);
             }
-            self.window = Some(win);
         }
+    }
+
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        self.renderer = None;
+        self.window = None;
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -140,7 +169,11 @@ impl ApplicationHandler for GameApp {
                         match code {
                             KeyCode::KeyC => self.cockpit = !self.cockpit,
                             KeyCode::KeyV => self.weather = self.weather.next(),
-                            KeyCode::KeyR => self.car.reset(&self.terrain),
+                            KeyCode::KeyR => {
+                                if let (Some(car), Some(terrain)) = (&mut self.car, &self.terrain) {
+                                    car.reset(terrain);
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -156,7 +189,9 @@ impl ApplicationHandler for GameApp {
                         TouchPhase::Started => {
                             if ny < 0.14 {
                                 if (0.39..0.46).contains(&nx) {
-                                    self.car.reset(&self.terrain);
+                                    if let (Some(car), Some(terrain)) = (&mut self.car, &self.terrain) {
+                                        car.reset(terrain);
+                                    }
                                 } else if (0.47..0.55).contains(&nx) {
                                     self.cockpit = !self.cockpit;
                                 } else if (0.56..0.65).contains(&nx) {
@@ -180,18 +215,21 @@ impl ApplicationHandler for GameApp {
                 self.last_frame = now;
 
                 let inp = self.gather_input();
-                self.car.step(dt, inp, &self.terrain, self.weather);
-                let ui = self.build_touch_ui(inp);
-
-                if let Some(r) = &mut self.renderer {
-                    r.update_ui(&ui);
-                    match r.render(&self.car, self.weather, self.cockpit) {
-                        Ok(()) => {}
-                        Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
-                            let s = self.window.as_ref().unwrap().inner_size();
-                            r.resize(s.width, s.height);
+                if let (Some(car), Some(terrain)) = (&mut self.car, &self.terrain) {
+                    car.step(dt, inp, terrain, self.weather);
+                    let ui = self.build_touch_ui(inp);
+                    if let Some(r) = &mut self.renderer {
+                        r.update_ui(&ui);
+                        match r.render(car, self.weather, self.cockpit) {
+                            Ok(()) => {}
+                            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+                                if let Some(w) = &self.window {
+                                    let s = w.inner_size();
+                                    r.resize(s.width, s.height);
+                                }
+                            }
+                            Err(e) => log::warn!("render err: {e:?}"),
                         }
-                        Err(e) => log::warn!("render err: {e:?}"),
                     }
                 }
                 if let Some(w) = &self.window {
@@ -211,13 +249,14 @@ impl ApplicationHandler for GameApp {
 
 #[cfg(not(target_os = "android"))]
 pub fn run_event_loop(event_loop: EventLoop<()>) {
-    let mut app = GameApp::new(assets::read_asset_fs).expect("failed to load Burnout 2 assets");
+    let mut app = GameApp::new(assets::read_asset_fs);
     let _ = event_loop.run_app(&mut app);
 }
 
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub extern "C" fn android_main(app: winit::platform::android::activity::AndroidApp) {
+    use std::io::Read;
     use winit::platform::android::EventLoopBuilderExtAndroid;
     android_logger::init_once(
         android_logger::Config::default().with_max_level(log::LevelFilter::Info),
@@ -228,12 +267,11 @@ pub extern "C" fn android_main(app: winit::platform::android::activity::AndroidA
         let mut asset = am
             .open(&cname)
             .ok_or_else(|| format!("missing android asset: {name}"))?;
-        asset.buffer().map(|b| b.to_vec()).map_err(|e| e.to_string())
-    })
-    .expect("failed to load Burnout 2 assets");
-    let event_loop = EventLoop::builder()
-        .with_android_app(app)
-        .build()
-        .expect("android event loop");
-    let _ = event_loop.run_app(&mut game);
+        let mut buf = Vec::new();
+        asset.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+        Ok(buf)
+    });
+    if let Ok(event_loop) = EventLoop::builder().with_android_app(app).build() {
+        let _ = event_loop.run_app(&mut game);
+    }
 }

@@ -55,26 +55,30 @@ pub struct Renderer {
 impl Renderer {
     pub fn new(window: Arc<Window>, terrain: &TerrainData, car: &CarModels) -> Result<Self, String> {
         let size = window.inner_size();
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
-            ..Default::default()
-        });
-        let surface = instance
-            .create_surface(window)
-            .map_err(|e| format!("create_surface: {e}"))?;
-
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: Some(&surface),
-            force_fallback_adapter: false,
-        }))
-        .ok_or("No suitable GPU adapter found")?;
+        let mut selected = None;
+        for backends in [wgpu::Backends::VULKAN, wgpu::Backends::GL] {
+            let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+                backends,
+                ..Default::default()
+            });
+            if let Ok(surface) = instance.create_surface(window.clone()) {
+                if let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    compatible_surface: Some(&surface),
+                    force_fallback_adapter: false,
+                })) {
+                    selected = Some((surface, adapter));
+                    break;
+                }
+            }
+        }
+        let (surface, adapter) = selected.ok_or("No suitable Vulkan or GLES GPU adapter found")?;
 
         let (device, queue) = pollster::block_on(adapter.request_device(
             &wgpu::DeviceDescriptor {
                 label: Some("burnout2-device"),
                 required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+                required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
                 memory_hints: wgpu::MemoryHints::Performance,
             },
             None,
@@ -82,6 +86,9 @@ impl Renderer {
         .map_err(|e| format!("request_device: {e}"))?;
 
         let caps = surface.get_capabilities(&adapter);
+        if caps.formats.is_empty() {
+            return Err("Surface reported zero supported formats".to_string());
+        }
         let format = caps
             .formats
             .iter()
