@@ -274,16 +274,27 @@ pub extern "C" fn android_main(app: winit::platform::android::activity::AndroidA
     android_logger::init_once(
         android_logger::Config::default().with_max_level(log::LevelFilter::Info),
     );
+    std::panic::set_hook(Box::new(|info| {
+        log::error!("PANIC: {info}");
+    }));
     let am = app.asset_manager();
-    let mut game = GameApp::new(|name| {
-        let cname = std::ffi::CString::new(name).map_err(|e| e.to_string())?;
-        let mut asset = am
-            .open(&cname)
-            .ok_or_else(|| format!("missing android asset: {name}"))?;
-        let mut buf = Vec::new();
-        asset.read_to_end(&mut buf).map_err(|e| e.to_string())?;
-        Ok(buf)
-    });
+    let mut game = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        GameApp::new(|name| {
+            let cname = std::ffi::CString::new(name).map_err(|e| e.to_string())?;
+            let mut asset = am
+                .open(&cname)
+                .ok_or_else(|| format!("missing android asset: {name}"))?;
+            let mut buf = Vec::new();
+            asset.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+            Ok(buf)
+        })
+    })) {
+        Ok(g) => g,
+        Err(_) => {
+            log::error!("Caught panic during GameApp::new");
+            GameApp::new(|_| Err("panic during asset load".to_string()))
+        }
+    };
     if let Ok(event_loop) = EventLoop::builder().with_android_app(app).build() {
         let _ = event_loop.run_app(&mut game);
     }

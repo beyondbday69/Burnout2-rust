@@ -334,9 +334,9 @@ impl Renderer {
     }
 
     pub fn set_world(&mut self, terrain: &TerrainData, car: &CarModels) {
-        self.terrain_mesh = Some(Self::build_terrain_mesh(&self.device, terrain));
-        self.body_mesh = Some(Self::upload_mesh(&self.device, &car.body.vertices, &car.body.indices));
-        self.wheel_mesh = Some(Self::upload_mesh(&self.device, &car.wheel.vertices, &car.wheel.indices));
+        self.terrain_mesh = Self::build_terrain_mesh(&self.device, terrain);
+        self.body_mesh = Self::upload_mesh(&self.device, &car.body.vertices, &car.body.indices);
+        self.wheel_mesh = Self::upload_mesh(&self.device, &car.wheel.vertices, &car.wheel.indices);
     }
 
     fn create_depth(device: &wgpu::Device, w: u32, h: u32) -> wgpu::TextureView {
@@ -363,7 +363,10 @@ impl Renderer {
         self.depth_view = Self::create_depth(&self.device, width, height);
     }
 
-    fn upload_mesh(device: &wgpu::Device, verts: &[MeshVertex], indices: &[u32]) -> GpuMesh {
+    fn upload_mesh(device: &wgpu::Device, verts: &[MeshVertex], indices: &[u32]) -> Option<GpuMesh> {
+        if verts.is_empty() || indices.is_empty() {
+            return None;
+        }
         let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("mesh-vb"),
             contents: bytemuck::cast_slice(verts),
@@ -374,11 +377,11 @@ impl Renderer {
             contents: bytemuck::cast_slice(indices),
             usage: wgpu::BufferUsages::INDEX,
         });
-        GpuMesh { vb, ib, index_count: indices.len() as u32 }
+        Some(GpuMesh { vb, ib, index_count: indices.len() as u32 })
     }
 
-    fn build_terrain_mesh(device: &wgpu::Device, terrain: &TerrainData) -> GpuMesh {
-        let grid = 256usize;
+    fn build_terrain_mesh(device: &wgpu::Device, terrain: &TerrainData) -> Option<GpuMesh> {
+        let grid = 160usize;
         let size = terrain.near.size;
         let half = size * 0.5;
         let step = size / grid as f32;
@@ -513,32 +516,36 @@ impl Renderer {
             });
 
             if car.is_some() {
-                if let (Some(tm), Some(bm), Some(wm)) = (&self.terrain_mesh, &self.body_mesh, &self.wheel_mesh) {
-                    rp.set_pipeline(&self.pipeline_opaque);
+                rp.set_pipeline(&self.pipeline_opaque);
+                if let Some(tm) = &self.terrain_mesh {
                     rp.set_bind_group(0, &self.bind_group, &[0]);
                     rp.set_vertex_buffer(0, tm.vb.slice(..));
                     rp.set_index_buffer(tm.ib.slice(..), wgpu::IndexFormat::Uint32);
                     rp.draw_indexed(0..tm.index_count, 0, 0..1);
+                }
 
+                if let Some(bm) = &self.body_mesh {
                     rp.set_bind_group(0, &self.bind_group, &[self.uniform_stride as u32]);
                     rp.set_vertex_buffer(0, bm.vb.slice(..));
                     rp.set_index_buffer(bm.ib.slice(..), wgpu::IndexFormat::Uint32);
                     rp.draw_indexed(0..bm.index_count, 0, 0..1);
+                }
 
+                if let Some(wm) = &self.wheel_mesh {
                     rp.set_vertex_buffer(0, wm.vb.slice(..));
                     rp.set_index_buffer(wm.ib.slice(..), wgpu::IndexFormat::Uint32);
                     for w in 0..4 {
                         rp.set_bind_group(0, &self.bind_group, &[((2 + w) as u64 * self.uniform_stride) as u32]);
                         rp.draw_indexed(0..wm.index_count, 0, 0..1);
                     }
+                }
 
-                    if self.trail_index_count > 0 {
-                        rp.set_pipeline(&self.pipeline_trail);
-                        rp.set_bind_group(0, &self.bind_group, &[(6 * self.uniform_stride) as u32]);
-                        rp.set_vertex_buffer(0, self.trail_vb.slice(..));
-                        rp.set_index_buffer(self.trail_ib.slice(..), wgpu::IndexFormat::Uint32);
-                        rp.draw_indexed(0..self.trail_index_count, 0, 0..1);
-                    }
+                if self.trail_index_count > 0 {
+                    rp.set_pipeline(&self.pipeline_trail);
+                    rp.set_bind_group(0, &self.bind_group, &[(6 * self.uniform_stride) as u32]);
+                    rp.set_vertex_buffer(0, self.trail_vb.slice(..));
+                    rp.set_index_buffer(self.trail_ib.slice(..), wgpu::IndexFormat::Uint32);
+                    rp.draw_indexed(0..self.trail_index_count, 0, 0..1);
                 }
             }
 

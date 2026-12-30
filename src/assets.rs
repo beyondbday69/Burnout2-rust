@@ -219,8 +219,8 @@ fn read_accessor_f32s(
     accessor_idx: usize,
     comps: usize,
 ) -> Vec<f32> {
-    let acc = doc.accessors().nth(accessor_idx).unwrap();
-    let view = acc.view().unwrap();
+    let Some(acc) = doc.accessors().nth(accessor_idx) else { return Vec::new() };
+    let Some(view) = acc.view() else { return vec![0.0; acc.count() * comps] };
     let base = view.offset() + acc.offset();
     let count = acc.count();
     let norm = acc.normalized();
@@ -236,16 +236,20 @@ fn read_accessor_f32s(
         let p = base + i * stride;
         for c in 0..comps {
             let off = p + c * comp_size;
+            if off + comp_size > bin.len() {
+                out.push(0.0);
+                continue;
+            }
             let v = match acc.data_type() {
                 gltf::accessor::DataType::F32 => {
-                    f32::from_le_bytes(bin[off..off + 4].try_into().unwrap())
+                    f32::from_le_bytes([bin[off], bin[off + 1], bin[off + 2], bin[off + 3]])
                 }
                 gltf::accessor::DataType::I16 => {
-                    let x = i16::from_le_bytes(bin[off..off + 2].try_into().unwrap()) as f32;
+                    let x = i16::from_le_bytes([bin[off], bin[off + 1]]) as f32;
                     if norm { (x / 32767.0).max(-1.0) } else { x }
                 }
                 gltf::accessor::DataType::U16 => {
-                    let x = u16::from_le_bytes(bin[off..off + 2].try_into().unwrap()) as f32;
+                    let x = u16::from_le_bytes([bin[off], bin[off + 1]]) as f32;
                     if norm { x / 65535.0 } else { x }
                 }
                 gltf::accessor::DataType::I8 => {
@@ -257,7 +261,7 @@ fn read_accessor_f32s(
                     if norm { x / 255.0 } else { x }
                 }
                 gltf::accessor::DataType::U32 => {
-                    u32::from_le_bytes(bin[off..off + 4].try_into().unwrap()) as f32
+                    u32::from_le_bytes([bin[off], bin[off + 1], bin[off + 2], bin[off + 3]]) as f32
                 }
             };
             out.push(v);
@@ -267,8 +271,8 @@ fn read_accessor_f32s(
 }
 
 fn read_indices_u32(doc: &gltf::Document, bin: &[u8], accessor_idx: usize) -> Vec<u32> {
-    let acc = doc.accessors().nth(accessor_idx).unwrap();
-    let view = acc.view().unwrap();
+    let Some(acc) = doc.accessors().nth(accessor_idx) else { return Vec::new() };
+    let Some(view) = acc.view() else { return Vec::new() };
     let base = view.offset() + acc.offset();
     let count = acc.count();
     let comp_size = match acc.data_type() {
@@ -281,9 +285,13 @@ fn read_indices_u32(doc: &gltf::Document, bin: &[u8], accessor_idx: usize) -> Ve
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let off = base + i * stride;
+        if off + comp_size > bin.len() {
+            out.push(0);
+            continue;
+        }
         let v = match acc.data_type() {
-            gltf::accessor::DataType::U32 => u32::from_le_bytes(bin[off..off + 4].try_into().unwrap()),
-            gltf::accessor::DataType::U16 => u16::from_le_bytes(bin[off..off + 2].try_into().unwrap()) as u32,
+            gltf::accessor::DataType::U32 => u32::from_le_bytes([bin[off], bin[off + 1], bin[off + 2], bin[off + 3]]),
+            gltf::accessor::DataType::U16 => u16::from_le_bytes([bin[off], bin[off + 1]]) as u32,
             gltf::accessor::DataType::U8 => bin[off] as u32,
             _ => 0,
         };
