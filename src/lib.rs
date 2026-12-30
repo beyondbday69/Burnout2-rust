@@ -138,11 +138,14 @@ impl ApplicationHandler for GameApp {
             let attrs = Window::default_attributes().with_title("Burnout 2 Rust");
             if let Ok(win) = event_loop.create_window(attrs) {
                 let win = Arc::new(win);
-                if let (Some(terrain), Some(car_models)) = (&self.terrain, &self.car_models) {
-                    match Renderer::new(win.clone(), terrain, car_models) {
-                        Ok(r) => self.renderer = Some(r),
-                        Err(e) => log::error!("Renderer init failed: {e}"),
+                match Renderer::new(win.clone()) {
+                    Ok(mut r) => {
+                        if let (Some(terrain), Some(car_models)) = (&self.terrain, &self.car_models) {
+                            r.set_world(terrain, car_models);
+                        }
+                        self.renderer = Some(r);
                     }
+                    Err(e) => log::error!("Renderer init failed: {e}"),
                 }
                 win.request_redraw();
                 self.window = Some(win);
@@ -216,21 +219,30 @@ impl ApplicationHandler for GameApp {
                 self.last_frame = now;
 
                 let inp = self.gather_input();
-                let ui = self.build_touch_ui(inp);
+                let mut ui = self.build_touch_ui(inp);
                 if let (Some(car), Some(terrain)) = (&mut self.car, &self.terrain) {
                     car.step(dt, inp, terrain, self.weather);
-                    if let Some(r) = &mut self.renderer {
-                        r.update_ui(&ui);
-                        match r.render(car, self.weather, self.cockpit) {
-                            Ok(()) => {}
-                            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
-                                if let Some(w) = &self.window {
-                                    let s = w.inner_size();
-                                    r.resize(s.width, s.height);
-                                }
-                            }
-                            Err(e) => log::warn!("render err: {e:?}"),
+                } else {
+                    // Red status bar if assets failed to load
+                    ui.push(([-0.5, 0.4, 0.5, 0.6], [0.9, 0.15, 0.1, 0.95]));
+                }
+                if let Some(r) = &mut self.renderer {
+                    if let Some(w) = &self.window {
+                        let s = w.inner_size();
+                        if s.width > 0 && s.height > 0 && (s.width != r.config.width || s.height != r.config.height) {
+                            r.resize(s.width, s.height);
                         }
+                    }
+                    r.update_ui(&ui);
+                    match r.render(self.car.as_ref(), self.weather, self.cockpit) {
+                        Ok(()) => {}
+                        Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+                            if let Some(w) = &self.window {
+                                let s = w.inner_size();
+                                r.resize(s.width, s.height);
+                            }
+                        }
+                        Err(e) => log::warn!("render err: {e:?}"),
                     }
                 }
                 if let Some(w) = &self.window {

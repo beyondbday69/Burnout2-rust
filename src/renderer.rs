@@ -42,9 +42,9 @@ pub struct Renderer {
     uniform_buf: wgpu::Buffer,
     uniform_stride: u64,
     bind_group: wgpu::BindGroup,
-    terrain_mesh: GpuMesh,
-    body_mesh: GpuMesh,
-    wheel_mesh: GpuMesh,
+    terrain_mesh: Option<GpuMesh>,
+    body_mesh: Option<GpuMesh>,
+    wheel_mesh: Option<GpuMesh>,
     trail_vb: wgpu::Buffer,
     trail_ib: wgpu::Buffer,
     trail_index_count: u32,
@@ -53,7 +53,7 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    pub fn new(window: Arc<Window>, terrain: &TerrainData, car: &CarModels) -> Result<Self, String> {
+    pub fn new(window: Arc<Window>) -> Result<Self, String> {
         let size = window.inner_size();
         let mut selected = None;
         for backends in [wgpu::Backends::VULKAN, wgpu::Backends::GL] {
@@ -96,7 +96,7 @@ impl Renderer {
             format,
             width: size.width.max(1),
             height: size.height.max(1),
-            present_mode: wgpu::PresentMode::Fifo,
+            present_mode: caps.present_modes.first().copied().unwrap_or(wgpu::PresentMode::Fifo),
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
@@ -284,10 +284,6 @@ impl Renderer {
             cache: None,
         });
 
-        let terrain_mesh = Self::build_terrain_mesh(&device, terrain);
-        let body_mesh = Self::upload_mesh(&device, &car.body.vertices, &car.body.indices);
-        let wheel_mesh = Self::upload_mesh(&device, &car.wheel.vertices, &car.wheel.indices);
-
         let trail_vb = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("trail-vb"),
             size: (512 * 4 * std::mem::size_of::<MeshVertex>()) as u64,
@@ -320,15 +316,21 @@ impl Renderer {
             uniform_buf,
             uniform_stride,
             bind_group,
-            terrain_mesh,
-            body_mesh,
-            wheel_mesh,
+            terrain_mesh: None,
+            body_mesh: None,
+            wheel_mesh: None,
             trail_vb,
             trail_ib,
             trail_index_count: 0,
             ui_vb,
             ui_vert_count: 0,
         })
+    }
+
+    pub fn set_world(&mut self, terrain: &TerrainData, car: &CarModels) {
+        self.terrain_mesh = Some(Self::build_terrain_mesh(&self.device, terrain));
+        self.body_mesh = Some(Self::upload_mesh(&self.device, &car.body.vertices, &car.body.indices));
+        self.wheel_mesh = Some(Self::upload_mesh(&self.device, &car.wheel.vertices, &car.wheel.indices));
     }
 
     fn create_depth(device: &wgpu::Device, w: u32, h: u32) -> wgpu::TextureView {
@@ -424,55 +426,57 @@ impl Renderer {
         }
     }
 
-    pub fn render(&mut self, car: &CarPhysics, weather: Weather, cockpit: bool) -> Result<(), wgpu::SurfaceError> {
+    pub fn render(&mut self, car: Option<&CarPhysics>, weather: Weather, cockpit: bool) -> Result<(), wgpu::SurfaceError> {
         let frame = self.surface.get_current_texture()?;
         let view = frame.texture.create_view(&Default::default());
 
-        let aspect = self.config.width as f32 / self.config.height.max(1) as f32;
-        let proj = Mat4::perspective_rh(62.0f32.to_radians(), aspect, 0.25, 1600.0);
-
-        let fwd = Vec3::new(car.yaw.sin(), 0.0, car.yaw.cos());
-        let cam_pos = if cockpit {
-            car.pos + Vec3::new(0.0, 1.15, 0.0) + fwd * 0.22
-        } else {
-            car.pos - fwd * 5.8 + Vec3::new(0.0, 2.35, 0.0)
-        };
-        let cam_target = if cockpit {
-            cam_pos + fwd * 12.0 + Vec3::new(0.0, -0.3, 0.0)
-        } else {
-            car.pos + fwd * 4.0 + Vec3::new(0.0, 0.85, 0.0)
-        };
-        let view_mat = Mat4::look_at_rh(cam_pos, cam_target, Vec3::Y);
-        let vp = (proj * view_mat).to_cols_array_2d();
-
-        let (wet, snow, fog_d, sun_i) = weather.params();
-        let sd = weather.sun_dir();
-        let sc = weather.sun_color();
         let fc = weather.fog_color();
+        if let Some(car) = car {
+            let aspect = self.config.width as f32 / self.config.height.max(1) as f32;
+            let proj = Mat4::perspective_rh(62.0f32.to_radians(), aspect, 0.25, 1600.0);
 
-        let write_u = |slot: u64, model: Mat4, extra: [f32; 4]| {
-            let u = Uniforms {
-                vp,
-                model: model.to_cols_array_2d(),
-                cam_pos: [cam_pos.x, cam_pos.y, cam_pos.z, 1.0],
-                sun_dir: [sd.x, sd.y, sd.z, sun_i],
-                sun_col: [sc[0], sc[1], sc[2], wet],
-                fog_col: [fc[0], fc[1], fc[2], fog_d],
-                extra,
+            let fwd = Vec3::new(car.yaw.sin(), 0.0, car.yaw.cos());
+            let cam_pos = if cockpit {
+                car.pos + Vec3::new(0.0, 1.15, 0.0) + fwd * 0.22
+            } else {
+                car.pos - fwd * 5.8 + Vec3::new(0.0, 2.35, 0.0)
             };
-            self.queue.write_buffer(&self.uniform_buf, slot * self.uniform_stride, bytemuck::bytes_of(&u));
-        };
+            let cam_target = if cockpit {
+                cam_pos + fwd * 12.0 + Vec3::new(0.0, -0.3, 0.0)
+            } else {
+                car.pos + fwd * 4.0 + Vec3::new(0.0, 0.85, 0.0)
+            };
+            let view_mat = Mat4::look_at_rh(cam_pos, cam_target, Vec3::Y);
+            let vp = (proj * view_mat).to_cols_array_2d();
 
-        write_u(0, Mat4::IDENTITY, [snow, 0.0, 1.0, 0.0]);
-        write_u(1, car.body_matrix(), [snow, car.car_mud, 0.0, 0.0]);
-        for w in 0..4 {
-            write_u(2 + w as u64, car.wheel_matrix(w), [snow, car.car_mud, 0.0, 0.0]);
+            let (wet, snow, fog_d, sun_i) = weather.params();
+            let sd = weather.sun_dir();
+            let sc = weather.sun_color();
+
+            let write_u = |slot: u64, model: Mat4, extra: [f32; 4]| {
+                let u = Uniforms {
+                    vp,
+                    model: model.to_cols_array_2d(),
+                    cam_pos: [cam_pos.x, cam_pos.y, cam_pos.z, 1.0],
+                    sun_dir: [sd.x, sd.y, sd.z, sun_i],
+                    sun_col: [sc[0], sc[1], sc[2], wet],
+                    fog_col: [fc[0], fc[1], fc[2], fog_d],
+                    extra,
+                };
+                self.queue.write_buffer(&self.uniform_buf, slot * self.uniform_stride, bytemuck::bytes_of(&u));
+            };
+
+            write_u(0, Mat4::IDENTITY, [snow, 0.0, 1.0, 0.0]);
+            write_u(1, car.body_matrix(), [snow, car.car_mud, 0.0, 0.0]);
+            for w in 0..4 {
+                write_u(2 + w as u64, car.wheel_matrix(w), [snow, car.car_mud, 0.0, 0.0]);
+            }
+            write_u(6, Mat4::IDENTITY, [snow, 0.0, 0.0, 1.0]);
+
+            self.queue.write_buffer(&self.trail_vb, 0, bytemuck::cast_slice(&car.trail_verts));
+            self.queue.write_buffer(&self.trail_ib, 0, bytemuck::cast_slice(&car.trail_indices));
+            self.trail_index_count = car.trail_indices.len() as u32;
         }
-        write_u(6, Mat4::IDENTITY, [snow, 0.0, 0.0, 1.0]);
-
-        self.queue.write_buffer(&self.trail_vb, 0, bytemuck::cast_slice(&car.trail_verts));
-        self.queue.write_buffer(&self.trail_ib, 0, bytemuck::cast_slice(&car.trail_indices));
-        self.trail_index_count = car.trail_indices.len() as u32;
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
@@ -502,37 +506,36 @@ impl Renderer {
                 ..Default::default()
             });
 
-            rp.set_pipeline(&self.pipeline_opaque);
-            // Terrain
-            rp.set_bind_group(0, &self.bind_group, &[0]);
-            rp.set_vertex_buffer(0, self.terrain_mesh.vb.slice(..));
-            rp.set_index_buffer(self.terrain_mesh.ib.slice(..), wgpu::IndexFormat::Uint32);
-            rp.draw_indexed(0..self.terrain_mesh.index_count, 0, 0..1);
+            if car.is_some() {
+                if let (Some(tm), Some(bm), Some(wm)) = (&self.terrain_mesh, &self.body_mesh, &self.wheel_mesh) {
+                    rp.set_pipeline(&self.pipeline_opaque);
+                    rp.set_bind_group(0, &self.bind_group, &[0]);
+                    rp.set_vertex_buffer(0, tm.vb.slice(..));
+                    rp.set_index_buffer(tm.ib.slice(..), wgpu::IndexFormat::Uint32);
+                    rp.draw_indexed(0..tm.index_count, 0, 0..1);
 
-            // Car body
-            rp.set_bind_group(0, &self.bind_group, &[self.uniform_stride as u32]);
-            rp.set_vertex_buffer(0, self.body_mesh.vb.slice(..));
-            rp.set_index_buffer(self.body_mesh.ib.slice(..), wgpu::IndexFormat::Uint32);
-            rp.draw_indexed(0..self.body_mesh.index_count, 0, 0..1);
+                    rp.set_bind_group(0, &self.bind_group, &[self.uniform_stride as u32]);
+                    rp.set_vertex_buffer(0, bm.vb.slice(..));
+                    rp.set_index_buffer(bm.ib.slice(..), wgpu::IndexFormat::Uint32);
+                    rp.draw_indexed(0..bm.index_count, 0, 0..1);
 
-            // 4 Wheels
-            rp.set_vertex_buffer(0, self.wheel_mesh.vb.slice(..));
-            rp.set_index_buffer(self.wheel_mesh.ib.slice(..), wgpu::IndexFormat::Uint32);
-            for w in 0..4 {
-                rp.set_bind_group(0, &self.bind_group, &[((2 + w) as u64 * self.uniform_stride) as u32]);
-                rp.draw_indexed(0..self.wheel_mesh.index_count, 0, 0..1);
+                    rp.set_vertex_buffer(0, wm.vb.slice(..));
+                    rp.set_index_buffer(wm.ib.slice(..), wgpu::IndexFormat::Uint32);
+                    for w in 0..4 {
+                        rp.set_bind_group(0, &self.bind_group, &[((2 + w) as u64 * self.uniform_stride) as u32]);
+                        rp.draw_indexed(0..wm.index_count, 0, 0..1);
+                    }
+
+                    if self.trail_index_count > 0 {
+                        rp.set_pipeline(&self.pipeline_trail);
+                        rp.set_bind_group(0, &self.bind_group, &[(6 * self.uniform_stride) as u32]);
+                        rp.set_vertex_buffer(0, self.trail_vb.slice(..));
+                        rp.set_index_buffer(self.trail_ib.slice(..), wgpu::IndexFormat::Uint32);
+                        rp.draw_indexed(0..self.trail_index_count, 0, 0..1);
+                    }
+                }
             }
 
-            // Tire trails
-            if self.trail_index_count > 0 {
-                rp.set_pipeline(&self.pipeline_trail);
-                rp.set_bind_group(0, &self.bind_group, &[(6 * self.uniform_stride) as u32]);
-                rp.set_vertex_buffer(0, self.trail_vb.slice(..));
-                rp.set_index_buffer(self.trail_ib.slice(..), wgpu::IndexFormat::Uint32);
-                rp.draw_indexed(0..self.trail_index_count, 0, 0..1);
-            }
-
-            // Touch HUD overlay
             if self.ui_vert_count > 0 {
                 rp.set_pipeline(&self.pipeline_ui);
                 rp.set_vertex_buffer(0, self.ui_vb.slice(..));
