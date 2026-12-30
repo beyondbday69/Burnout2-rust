@@ -215,9 +215,9 @@ impl ApplicationHandler for GameApp {
                 self.last_frame = now;
 
                 let inp = self.gather_input();
+                let ui = self.build_touch_ui(inp);
                 if let (Some(car), Some(terrain)) = (&mut self.car, &self.terrain) {
                     car.step(dt, inp, terrain, self.weather);
-                    let ui = self.build_touch_ui(inp);
                     if let Some(r) = &mut self.renderer {
                         r.update_ui(&ui);
                         match r.render(car, self.weather, self.cockpit) {
