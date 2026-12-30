@@ -100,7 +100,7 @@ fn fs_main(in: VertOut) -> @location(0) vec4<f32> {
             // Paint with clearcoat + mud
             rough = 0.18;
             spec_k = 0.95;
-            let mud_mask = clamp(u.extra.y * smoothstep(1.1, 0.25, in.world_pos.y - u.model[3][1]), 0.0, 0.9);
+            let mud_mask = clamp(u.extra.y * (1.0 - smoothstep(0.25, 1.1, in.world_pos.y - u.model[3][1])), 0.0, 0.9);
             albedo = mix(albedo, vec3<f32>(0.16, 0.11, 0.07), mud_mask);
             rough = mix(rough, 0.82, mud_mask);
         } else if (kind > 2.5) {

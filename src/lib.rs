@@ -144,6 +144,7 @@ impl ApplicationHandler for GameApp {
                         Err(e) => log::error!("Renderer init failed: {e}"),
                     }
                 }
+                win.request_redraw();
                 self.window = Some(win);
             }
         }

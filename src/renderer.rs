@@ -61,34 +61,29 @@ impl Renderer {
                 backends,
                 ..Default::default()
             });
-            if let Ok(surface) = instance.create_surface(window.clone()) {
-                if let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                    power_preference: wgpu::PowerPreference::HighPerformance,
-                    compatible_surface: Some(&surface),
-                    force_fallback_adapter: false,
-                })) {
-                    selected = Some((surface, adapter));
-                    break;
-                }
+            let Ok(surface) = instance.create_surface(window.clone()) else { continue };
+            let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: false,
+            })) else { continue };
+            let caps = surface.get_capabilities(&adapter);
+            if caps.formats.is_empty() {
+                continue;
             }
+            let Ok((device, queue)) = pollster::block_on(adapter.request_device(
+                &wgpu::DeviceDescriptor {
+                    label: Some("burnout2-device"),
+                    required_features: wgpu::Features::empty(),
+                    required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
+                    memory_hints: wgpu::MemoryHints::Performance,
+                },
+                None,
+            )) else { continue };
+            selected = Some((surface, caps, device, queue));
+            break;
         }
-        let (surface, adapter) = selected.ok_or("No suitable Vulkan or GLES GPU adapter found")?;
-
-        let (device, queue) = pollster::block_on(adapter.request_device(
-            &wgpu::DeviceDescriptor {
-                label: Some("burnout2-device"),
-                required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
-                memory_hints: wgpu::MemoryHints::Performance,
-            },
-            None,
-        ))
-        .map_err(|e| format!("request_device: {e}"))?;
-
-        let caps = surface.get_capabilities(&adapter);
-        if caps.formats.is_empty() {
-            return Err("Surface reported zero supported formats".to_string());
-        }
+        let (surface, caps, device, queue) = selected.ok_or("No suitable Vulkan or GLES GPU adapter found")?;
         let format = caps
             .formats
             .iter()
