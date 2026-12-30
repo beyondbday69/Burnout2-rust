@@ -213,9 +213,91 @@ fn node_world_transforms(doc: &gltf::Document) -> HashMap<usize, Mat4> {
     map
 }
 
+fn read_accessor_f32s(
+    doc: &gltf::Document,
+    bin: &[u8],
+    accessor_idx: usize,
+    comps: usize,
+) -> Vec<f32> {
+    let acc = doc.accessors().nth(accessor_idx).unwrap();
+    let view = acc.view().unwrap();
+    let base = view.offset() + acc.offset();
+    let count = acc.count();
+    let norm = acc.normalized();
+    let comp_size = match acc.data_type() {
+        gltf::accessor::DataType::F32 => 4,
+        gltf::accessor::DataType::U32 => 4,
+        gltf::accessor::DataType::I16 | gltf::accessor::DataType::U16 => 2,
+        gltf::accessor::DataType::I8 | gltf::accessor::DataType::U8 => 1,
+    };
+    let stride = view.stride().unwrap_or(comp_size * comps);
+    let mut out = Vec::with_capacity(count * comps);
+    for i in 0..count {
+        let p = base + i * stride;
+        for c in 0..comps {
+            let off = p + c * comp_size;
+            let v = match acc.data_type() {
+                gltf::accessor::DataType::F32 => {
+                    f32::from_le_bytes(bin[off..off + 4].try_into().unwrap())
+                }
+                gltf::accessor::DataType::I16 => {
+                    let x = i16::from_le_bytes(bin[off..off + 2].try_into().unwrap()) as f32;
+                    if norm { (x / 32767.0).max(-1.0) } else { x }
+                }
+                gltf::accessor::DataType::U16 => {
+                    let x = u16::from_le_bytes(bin[off..off + 2].try_into().unwrap()) as f32;
+                    if norm { x / 65535.0 } else { x }
+                }
+                gltf::accessor::DataType::I8 => {
+                    let x = (bin[off] as i8) as f32;
+                    if norm { (x / 127.0).max(-1.0) } else { x }
+                }
+                gltf::accessor::DataType::U8 => {
+                    let x = bin[off] as f32;
+                    if norm { x / 255.0 } else { x }
+                }
+                gltf::accessor::DataType::U32 => {
+                    u32::from_le_bytes(bin[off..off + 4].try_into().unwrap()) as f32
+                }
+            };
+            out.push(v);
+        }
+    }
+    out
+}
+
+fn read_indices_u32(doc: &gltf::Document, bin: &[u8], accessor_idx: usize) -> Vec<u32> {
+    let acc = doc.accessors().nth(accessor_idx).unwrap();
+    let view = acc.view().unwrap();
+    let base = view.offset() + acc.offset();
+    let count = acc.count();
+    let comp_size = match acc.data_type() {
+        gltf::accessor::DataType::U32 => 4,
+        gltf::accessor::DataType::U16 => 2,
+        gltf::accessor::DataType::U8 => 1,
+        _ => 2,
+    };
+    let stride = view.stride().unwrap_or(comp_size);
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let off = base + i * stride;
+        let v = match acc.data_type() {
+            gltf::accessor::DataType::U32 => u32::from_le_bytes(bin[off..off + 4].try_into().unwrap()),
+            gltf::accessor::DataType::U16 => u16::from_le_bytes(bin[off..off + 2].try_into().unwrap()) as u32,
+            gltf::accessor::DataType::U8 => bin[off] as u32,
+            _ => 0,
+        };
+        out.push(v);
+    }
+    out
+}
+
 pub fn load_car_glb(bytes: &[u8]) -> Result<CarModels, String> {
-    let (doc, buffers, _) =
-        gltf::import_slice(bytes).map_err(|e| format!("gltf parse error: {e}"))?;
+    let glb = gltf::Glb::from_slice(bytes).map_err(|e| format!("glb parse: {e}"))?;
+    let gltf_root = gltf::Gltf::from_slice_without_validation(&glb.json)
+        .map_err(|e| format!("gltf json: {e}"))?;
+    let bin = glb.bin.as_deref().ok_or("glb missing bin chunk")?;
+    let doc = gltf_root.document;
     let worlds = node_world_transforms(&doc);
 
     let mut body_v = Vec::new();
@@ -240,7 +322,6 @@ pub fn load_car_glb(bytes: &[u8]) -> Result<CarModels, String> {
         if !name.starts_with("lod2_") && !name.starts_with("lod1_") && !name.contains("wheel") {
             continue;
         }
-        // Prefer lod2 for body, lod1/lod2 for wheel_fr
         let is_wheel = name.contains("wheel_fr") || (name.starts_with("lod2_") && is_child_of_wheel_fr(&doc, node.index()));
         if name.contains("wheel_") && !name.contains("wheel_fr") {
             continue;
@@ -277,17 +358,15 @@ pub fn load_car_glb(bytes: &[u8]) -> Result<CarModels, String> {
         };
 
         for prim in mesh.primitives() {
-            let reader = prim.reader(|b| Some(&buffers[b.index()]));
-            let Some(pos_iter) = reader.read_positions() else { continue };
-            let positions: Vec<[f32; 3]> = pos_iter.collect();
-            let normals: Vec<[f32; 3]> = reader
-                .read_normals()
-                .map(|it| it.collect())
-                .unwrap_or_else(|| vec![[0.0, 1.0, 0.0]; positions.len()]);
-            let uvs: Vec<[f32; 2]> = reader
-                .read_tex_coords(0)
-                .map(|tc| tc.into_f32().collect())
-                .unwrap_or_else(|| vec![[0.0, 0.0]; positions.len()]);
+            let Some(pos_acc) = prim.get(&gltf::Semantic::Positions) else { continue };
+            let pos_data = read_accessor_f32s(&doc, bin, pos_acc.index(), 3);
+            let vert_count = pos_data.len() / 3;
+            let norm_data = prim
+                .get(&gltf::Semantic::Normals)
+                .map(|a| read_accessor_f32s(&doc, bin, a.index(), 3));
+            let uv_data = prim
+                .get(&gltf::Semantic::TexCoords(0))
+                .map(|a| read_accessor_f32s(&doc, bin, a.index(), 2));
 
             let (target_v, target_i) = if is_wheel {
                 (&mut wheel_v, &mut wheel_i)
@@ -296,23 +375,34 @@ pub fn load_car_glb(bytes: &[u8]) -> Result<CarModels, String> {
             };
 
             let base_idx = target_v.len() as u32;
-            for (idx, p) in positions.iter().enumerate() {
-                let wp = xform.transform_point3(Vec3::from_array(*p));
-                let wn = (nmat * Vec3::from_array(normals[idx])).normalize_or_zero();
+            for idx in 0..vert_count {
+                let p = [pos_data[idx * 3], pos_data[idx * 3 + 1], pos_data[idx * 3 + 2]];
+                let n = if let Some(nd) = &norm_data {
+                    [nd[idx * 3], nd[idx * 3 + 1], nd[idx * 3 + 2]]
+                } else {
+                    [0.0, 1.0, 0.0]
+                };
+                let uv = if let Some(ud) = &uv_data {
+                    [ud[idx * 2], ud[idx * 2 + 1]]
+                } else {
+                    [0.0, 0.0]
+                };
+                let wp = xform.transform_point3(Vec3::from_array(p));
+                let wn = (nmat * Vec3::from_array(n)).normalize_or_zero();
                 target_v.push(MeshVertex {
                     pos: wp.to_array(),
                     normal: wn.to_array(),
-                    uv: uvs[idx],
+                    uv,
                     color: base_col,
                 });
             }
 
-            if let Some(indices) = reader.read_indices() {
-                for ix in indices.into_u32() {
+            if let Some(idx_acc) = prim.indices() {
+                for ix in read_indices_u32(&doc, bin, idx_acc.index()) {
                     target_i.push(base_idx + ix);
                 }
             } else {
-                for ix in 0..(target_v.len() as u32 - base_idx) {
+                for ix in 0..vert_count as u32 {
                     target_i.push(base_idx + ix);
                 }
             }
