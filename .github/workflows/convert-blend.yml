@@ -1,0 +1,27 @@
+name: Convert Venom_Rig.blend to GLB
+
+on:
+  push:
+    branches: [ convert-venom ]
+  workflow_dispatch:
+
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blender
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y blender
+
+      - name: Inspect and Export Venom_Rig.blend
+        run: |
+          blender -b -P scripts/export_venom.py
+
+      - name: Upload GLB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: venom-glb
+          path: out/
